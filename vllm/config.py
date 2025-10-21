@@ -1393,7 +1393,9 @@ class CacheConfig:
 
     # enable cpu offloading in V1
     enable_cpu_offloading: bool = False
+    """Whether to enable CPU offloading. Disabled by default for V0. """
     offloading_blocks_threshold: int = 1
+    """The number of blocks to offload to CPU. """
 
     def compute_hash(self) -> str:
         """

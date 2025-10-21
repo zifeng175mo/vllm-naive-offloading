@@ -94,8 +94,10 @@ class Executor(ExecutorBase):
     def profile(self, is_start: bool = True):
         self.collective_rpc("profile", args=(is_start, ))
 
-    def swap_blocks(self, d2h_map: dict[int, int], h2d_map: dict[int, int]):
-        self.collective_rpc("swap_blocks", args=(d2h_map, h2d_map))
+    def swap_blocks(self, d2h_map: dict[int, int], h2d_map: dict[int, int],
+                          h2ssd_map: dict[int, int], ssd2d_map: dict[int, int]):
+        self.collective_rpc("swap_blocks", args=(d2h_map, h2d_map, h2ssd_map,
+                                                  ssd2d_map))
 
 class UniProcExecutor(UniProcExecutorV0, Executor):
     pass

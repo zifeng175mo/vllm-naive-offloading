@@ -152,7 +152,9 @@ def bind_kv_cache(
     forward_context: dict[str, "Attention"],
     runner_kv_caches: list[torch.Tensor],
     cpu_kv_caches: Optional[dict[str, torch.Tensor]] = None,
+    ssd_kv_caches: Optional[dict[str, torch.Tensor]] = None,
     runner_cpu_kv_caches: Optional[list[torch.Tensor]] = None,
+    runner_ssd_kv_caches: Optional[list[torch.Tensor]] = None,
 ) -> None:
     """
     Bind the allocated KV cache to both ModelRunner and forward context so
@@ -191,6 +193,8 @@ def bind_kv_cache(
         runner_kv_caches.append(kv_caches[layer_name])
         if cpu_kv_caches is not None and runner_cpu_kv_caches is not None:
             runner_cpu_kv_caches.append(cpu_kv_caches[layer_name])
+        if ssd_kv_caches is not None and runner_ssd_kv_caches is not None: 
+            runner_ssd_kv_caches.append(ssd_kv_caches[layer_name])
 
     # Bind kv_caches to forward context
     for layer_name, kv_cache in kv_caches.items():

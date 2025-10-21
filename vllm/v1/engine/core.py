@@ -222,6 +222,8 @@ class EngineCore:
             self.model_executor.swap_blocks(
                 scheduler_output.d2h_swap_map,
                 scheduler_output.h2d_swap_map,
+                scheduler_output.h2ssd_swap_map,
+                scheduler_output.ssd2d_swap_map,
             )
 
         output = self.model_executor.execute_model(scheduler_output)

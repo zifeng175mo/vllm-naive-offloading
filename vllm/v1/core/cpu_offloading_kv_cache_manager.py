@@ -78,6 +78,7 @@ class CpuOffloadingKVCacheManager(KVCacheManager):
         # Check for cache hits
         computed_blocks = []
         computed_cpu_blocks = []
+        computed_ssd_blocks = []
         for block_hash in block_hashes:
             # NOTE: Order matters here, since a block might reside both in gpu
             # and cpu cache, we check cpu cache only if gpu cache is a miss.
@@ -85,20 +86,23 @@ class CpuOffloadingKVCacheManager(KVCacheManager):
                 computed_blocks.append(cached_block)
             elif cached_cpu_block := self.block_pool.get_cached_cpu_block(block_hash):
                 computed_cpu_blocks.append(cached_cpu_block)
+            elif cached_ssd_block := self.block_pool.get_cached_ssd_block(block_hash):
+                computed_ssd_blocks.append(cached_ssd_block)
+                print(cached_ssd_block)
             else:
                 break
-
         if last_block_hash is not None:
             block_hashes.append(last_block_hash)
 
         self.prefix_cache_stats.queries += len(block_hashes)
-        self.prefix_cache_stats.hits += len(computed_blocks)
-        self.cpu_prefix_cache_stats.queries += (len(block_hashes) - len(computed_blocks))
-        self.cpu_prefix_cache_stats.hits += len(computed_cpu_blocks)
+        self.prefix_cache_stats.hits += len(computed_blocks) + len(computed_cpu_blocks) + len(computed_ssd_blocks)
+        # self.cpu_prefix_cache_stats.queries += (len(block_hashes) - len(computed_blocks))
+        # self.cpu_prefix_cache_stats.hits += len(computed_cpu_blocks)
 
         num_computed_tokens = (len(computed_blocks) +
-                               len(computed_cpu_blocks)) * self.block_size
-        return computed_blocks, computed_cpu_blocks, num_computed_tokens
+                               len(computed_cpu_blocks) +
+                               len(computed_ssd_blocks)) * self.block_size
+        return computed_blocks, computed_cpu_blocks, computed_ssd_blocks, num_computed_tokens
 
     def allocate_slots(
         self,
@@ -107,6 +111,7 @@ class CpuOffloadingKVCacheManager(KVCacheManager):
         new_computed_blocks: Optional[list[KVCacheBlock]] = None,
         num_lookahead_tokens: int = 0,
         new_computed_cpu_blocks: Optional[list[KVCacheBlock]] = None,
+        new_computed_ssd_blocks: Optional[list[KVCacheBlock]] = None,
     ) -> Optional[list[KVCacheBlock]]:
         """Add slots for a request with new tokens to append.
 
@@ -124,7 +129,7 @@ class CpuOffloadingKVCacheManager(KVCacheManager):
 
         Blocks layout:
         -----------------------------------------------------------------------
-        | < computed > | < new computed gpu:cpu > |    < new >    | < pre-allocated > |
+        | < computed > | < new computed gpu:cpu:ssd > |    < new >    | < pre-allocated > |
         -----------------------------------------------------------------------
         |                  < required >                   |
         --------------------------------------------------
@@ -142,12 +147,14 @@ class CpuOffloadingKVCacheManager(KVCacheManager):
 
         new_computed_blocks = new_computed_blocks or []
         new_computed_cpu_blocks = new_computed_cpu_blocks or []
+        new_computed_ssd_blocks = new_computed_ssd_blocks or []
 
         # The number of computed tokens is the number of computed tokens plus
         # the new prefix caching hits
         total_tokens = (
             request.num_computed_tokens +
-            (len(new_computed_blocks) + len(new_computed_cpu_blocks)) *
+            (len(new_computed_blocks) + len(new_computed_cpu_blocks) +
+             len(new_computed_ssd_blocks)) *
             self.block_size + num_tokens + num_lookahead_tokens)
         num_required_blocks = cdiv(total_tokens, self.block_size)
         req_blocks = self.req_to_blocks[request.request_id]
@@ -188,9 +195,9 @@ class CpuOffloadingKVCacheManager(KVCacheManager):
                 self.max_num_blocks_per_req - len(req_blocks),
             )
             assert num_new_blocks > 0
-
             new_blocks = self.block_pool.get_new_blocks(num_new_blocks,
                                                         new_computed_cpu_blocks,
+                                                        new_computed_ssd_blocks,
                                                         cpu_offloading,)
             req_blocks.extend(new_blocks)
 
@@ -208,11 +215,13 @@ class CpuOffloadingKVCacheManager(KVCacheManager):
             num_full_blocks=num_full_blocks_after_append,
             block_size=self.block_size,
             hash_fn=self.caching_hash_fn,
+            cpu_len=len(new_computed_cpu_blocks),
+            ssd_len=len(new_computed_ssd_blocks),
         )
         # cache CPU blocks
         self.block_pool.cache_full_cpu_blocks(
             blocks=req_blocks,
-            num_cached_cpu_blocks=num_cached_blocks + len(new_computed_cpu_blocks),
+            num_cached_cpu_blocks=num_cached_blocks + len(new_computed_cpu_blocks) + len(new_computed_ssd_blocks),
             num_full_blocks=num_full_blocks_after_append,
         )
 
@@ -233,6 +242,20 @@ class CpuOffloadingKVCacheManager(KVCacheManager):
         """
         return self.block_pool.step_h2d_swap_map.copy()
 
+    def get_h2ssd_swap_map(self) -> dict[int, int]:
+        """Get h2ssd (GPU -> SSD) swap map
+
+        NOTE: use copy to prevent clearing in `end_schedule_step`
+        """
+        return self.block_pool.step_h2ssd_swap_map.copy()
+    
+    def get_ssd2d_swap_map(self) -> dict[int, int]:
+        """Get ssd2d (SSD -> GPU) swap map
+
+        NOTE: use copy to prevent clearing in `end_schedule_step`
+        """
+        return self.block_pool.step_ssd2d_swap_map.copy()
+
     def clear_step_d2h_swap_map(self) -> None:
         """
         Clear swap out map if enable cpu offloading
@@ -244,6 +267,18 @@ class CpuOffloadingKVCacheManager(KVCacheManager):
         Clear swap in map if enable cpu offloading
         """
         self.block_pool.clear_step_h2d_swap_map()
+    
+    def clear_step_h2ssd_swap_map(self) -> None:
+        """
+        Clear swap out map if enable cpu offloading
+        """
+        self.block_pool.clear_step_h2ssd_swap_map()
+    
+    def clear_step_ssd2d_swap_map(self) -> None:
+        """
+        Clear swap in map if enable cpu offloading
+        """
+        self.block_pool.clear_step_ssd2d_swap_map()
 
     def make_cpu_prefix_cache_stats(self) -> PrefixCacheStats:
         """Get (and reset) the cpu prefix cache stats.

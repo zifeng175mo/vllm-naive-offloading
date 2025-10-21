@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from typing import Optional
 
+import numpy as np
 import torch
 
 
@@ -72,3 +73,39 @@ def gather_mm_placeholders(
         return placeholders
 
     return placeholders[is_embed]
+
+def biload_blocks(
+    src: torch.Tensor, 
+    dst: torch.Tensor, 
+    block_mapping: torch.Tensor
+) -> None:
+    # if src.device.type != 'cpu':
+    #     raise ValueError(f"src must be on CPU, but got {src.device.type}")
+    # if dst.device.type != 'cpu':
+    #     raise ValueError(f"dst must be on CPU, but got {dst.device.type}")
+    # if block_mapping.device.type != 'cpu':
+    #     raise ValueError("block_mapping must be on CPU")
+
+    # # print(f"src.element_size()={src.element_size()}, src.stride(0)={src.stride(0)}")
+    # # print(f"dst.element_size()={dst.element_size()}, dst.stride(0)={dst.stride(0)}")
+    # src_np = src.float().numpy().view(np.uint8).ravel()
+    # dst_np = dst.float().numpy().view(np.uint8).ravel()
+
+    # block_size = src.element_size() * src.stride(1)
+
+    # num_blocks = block_mapping.size(0)
+    # for i in range(num_blocks):
+    #     # copy by block.
+    #     src_idx = int(block_mapping[i, 0].item())
+    #     dst_idx = int(block_mapping[i, 1].item())
+    #     src_start = src_idx * block_size
+    #     dst_start = dst_idx * block_size
+    #     if src_start + block_size > src_np.size or dst_start + block_size > dst_np.size:
+    #         raise IndexError(f"block index out of range: [{src_idx}->{dst_idx}, {src_start} + {block_size} -> {dst_start}, {src_np.size}, {dst_np.size}]")  
+
+    #     dst_np[dst_start: dst_start + block_size] = src_np[src_start: src_start + block_size]
+    assert src.shape[0] == dst.shape[0]
+    for src_idx, dst_idx in block_mapping:
+        assert src_idx < src.shape[1]
+        assert dst_idx < dst.shape[1]
+        dst[:, dst_idx] = src[:, src_idx]

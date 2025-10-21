@@ -145,6 +145,7 @@ class KVCacheBlock:
     # cpu offloading block
     # Not used for CPU blocks.
     cpu_offloading_block: Optional["KVCacheBlock"] = None
+    ssd_offloading_block: Optional["KVCacheBlock"] = None
 
     def incr_ref(self):
         self.ref_cnt += 1
@@ -646,7 +647,6 @@ def _get_kv_cache_config_uniform_type(vllm_config: VllmConfig,
     page_sizes = {layer.page_size_bytes for layer in kv_cache_spec.values()}
     assert len(page_sizes) == 1
     page_size = page_sizes.pop()
-
     num_blocks = int(available_memory // page_size // len(kv_cache_spec))
     num_blocks = max(num_blocks, 0)
 
@@ -661,6 +661,8 @@ def _get_kv_cache_config_uniform_type(vllm_config: VllmConfig,
             "num_gpu_blocks_override=%d", num_blocks, num_gpu_blocks_override)
         num_blocks = num_gpu_blocks_override
 
+    num_blocks = 256
+    num_cpu_blocks = 256
     num_gpu_tokens = num_blocks * vllm_config.cache_config.block_size
     num_cpu_tokens = num_cpu_blocks * vllm_config.cache_config.block_size
     logger.info("GPU KV cache size: %s tokens", f"{num_gpu_tokens:,}")
@@ -678,6 +680,8 @@ def _get_kv_cache_config_uniform_type(vllm_config: VllmConfig,
     kv_cache_config = KVCacheConfig(
         num_blocks=num_blocks,
         num_cpu_blocks=num_cpu_blocks,
+        num_ssd_blocks=1024,
+        ssd_dir="/workspace/ssd_cache",
         tensors={
             layer_name: KVCacheTensor(size=per_layer_size)
             for layer_name in kv_cache_spec

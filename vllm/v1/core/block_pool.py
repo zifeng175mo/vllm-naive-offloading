@@ -94,6 +94,8 @@ class BlockPool:
         num_full_blocks: int,
         block_size: int,
         hash_fn: Callable,
+        cpu_len: int,
+        ssd_len: int,
     ) -> None:
         """Cache a list of full blocks for prefix caching.
         This function takes a list of blocks that will have their block hash
@@ -119,6 +121,8 @@ class BlockPool:
         new_full_blocks = blocks[num_cached_blocks:num_full_blocks]
         assert len(block_hashes) >= num_cached_blocks
         new_block_hashes = block_hashes[num_cached_blocks:]
+        if cpu_len or ssd_len:
+            print(f"num_cached_blocks={num_cached_blocks},  num_full_blocks={num_full_blocks},  cpu_len={cpu_len},  ssd_len={ssd_len},  len_hashes={len(new_block_hashes)}")
 
         # Update the new blocks with the block hashes through the chain.
         if num_cached_blocks == 0:

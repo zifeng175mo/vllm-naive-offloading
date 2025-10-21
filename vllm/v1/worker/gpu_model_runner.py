@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import gc
+import os
 import time
 import weakref
 from typing import TYPE_CHECKING, Optional, Union
@@ -48,7 +49,7 @@ from vllm.v1.worker.gpu_input_batch import CachedRequestState, InputBatch
 from vllm.v1.worker.lora_model_runner_mixin import LoRAModelRunnerMixin
 
 from .utils import (gather_mm_placeholders, sanity_check_mm_encoder_outputs,
-                    scatter_mm_placeholders)
+                    scatter_mm_placeholders, biload_blocks)
 
 if TYPE_CHECKING:
     import xgrammar as xgr
@@ -161,8 +162,11 @@ class GPUModelRunner(LoRAModelRunnerMixin):
         # self.model: nn.Module  # Set after load_model
         self.kv_caches: list[torch.Tensor] = []
         self.cpu_kv_caches: list[torch.Tensor] = []
+        self.ssd_kv_caches: list[torch.Tensor] = []
         # req_id -> (input_id -> encoder_output)
         self.encoder_cache: dict[str, dict[int, torch.Tensor]] = {}
+
+        self._mmap = []
 
         # Set up speculative decoding.
         self.use_spec_decode = False
@@ -1717,6 +1721,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
 
         kv_caches: dict[str, torch.Tensor] = {}
         cpu_kv_caches: dict[str, torch.Tensor] = {}
+        ssd_kv_caches: dict[str, torch.Tensor] = {}
 
         for kv_cache_group in kv_cache_config.kv_cache_groups:
             kv_cache_spec = kv_cache_group.kv_cache_spec
@@ -1725,6 +1730,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                 assert tensor_config.size % kv_cache_spec.page_size_bytes == 0
                 num_blocks = tensor_config.size // kv_cache_spec.page_size_bytes
                 num_cpu_blocks = kv_cache_config.num_cpu_blocks
+                num_ssd_blocks = kv_cache_config.num_ssd_blocks
                 # `num_blocks` is the number of blocks the model runner can use.
                 # `kv_cache_config.num_blocks` is the number of blocks that
                 # KVCacheManager may allocate.
@@ -1750,6 +1756,41 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                                                             dtype=dtype,
                                                             device="cpu",
                                                             pin_memory=True)
+
+                    ssd_kv_cache_shape = self.attn_backend.get_kv_cache_shape(
+                        num_ssd_blocks, kv_cache_spec.block_size,
+                        kv_cache_spec.num_kv_heads, kv_cache_spec.head_size)
+                    dtype = kv_cache_spec.dtype
+                    ssd_kv_caches[layer_name] = torch.zeros(ssd_kv_cache_shape,
+                                                            dtype=dtype,
+                                                            device="cpu",
+                                                            pin_memory=True)
+                    '''n_elems = int(np.prod(ssd_kv_cache_shape))
+                    dtype = kv_cache_spec.dtype
+                    np_dtype  = {torch.float32: np.float32,
+                                torch.float16: np.float16,
+                                torch.bfloat16: np.float16
+                                }[dtype]
+                    file_path = os.path.join(kv_cache_config.ssd_dir,
+                                            f"kv_{layer_name}.dat")
+                    if os.path.exists(file_path):
+                        os.remove(file_path)
+                    try:
+                        fd = os.open(file_path, os.O_RDWR | os.O_CREAT)
+                        os.posix_fallocate(fd, 0, n_elems * np_dtype().itemsize)
+                        os.close(fd)
+                    except AttributeError:
+                        # If system doesn't support posix_fallocate，use truncate instead
+                        with open(file_path, "wb") as f:
+                            f.truncate(n_elems * np_dtype().itemsize)
+                    np_arr = np.memmap(
+                        filename = file_path,
+                        dtype    = np_dtype,
+                        mode     = "r+",
+                        shape    = tuple(ssd_kv_cache_shape)
+                    )
+                    ssd_kv_caches[layer_name] = torch.from_numpy(np_arr)
+                    self._mmap.append(np_arr)'''
                 else:
                     # TODO: add new branches when introducing more types of
                     # KV cache specs.
@@ -1760,7 +1801,9 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             self.vllm_config.compilation_config.static_forward_context,
             self.kv_caches,
             cpu_kv_caches,
+            ssd_kv_caches,
             self.cpu_kv_caches,
+            self.ssd_kv_caches
         )
 
         # if enable cpu offloading, CPU blocks must be greater than GPU blocks,
@@ -1773,6 +1816,14 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                                                      dtype=torch.int64,
                                                      device="cpu",
                                                      pin_memory=self.pin_memory)
+        self.blocks_ssd2d_buffer = torch.zeros((kv_cache_config.num_ssd_blocks, 2),
+                                                    dtype=torch.int64,
+                                                    device="cpu",
+                                                    pin_memory=self.pin_memory)
+        self.blocks_h2ssd_buffer = torch.zeros((kv_cache_config.num_ssd_blocks, 2),
+                                                    dtype=torch.int64,
+                                                    device="cpu",
+                                                    pin_memory=self.pin_memory)
 
     def get_kv_cache_spec(self) -> dict[str, KVCacheSpec]:
         """
@@ -1817,7 +1868,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
 
         return kv_cache_spec
 
-    def swap_blocks(self, d2h_map: dict[int, int], h2d_map: dict[int, int]):
+    def swap_blocks(self, d2h_map: dict[int, int], h2d_map: dict[int, int],
+                          h2ssd_map: dict[int, int], ssd2d_map: dict[int, int]):
         """
         Swap blocks between CPU and GPU. Both d2h and h2d calls are issued
         to the same steam with the former issued first.
@@ -1825,6 +1877,30 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             d2h_map: A dictionary mapping GPU block IDs to CPU block IDs.
             h2d_map: A dictionary mapping CPU block IDs to GPU block IDs.
         """
+        # # Host to SSD, cpu -> ssd, swap out
+        # if len(h2ssd_map) != 0:
+        #     print(f"CPU swap out, {len(h2ssd_map)} blocks")
+        #     h2ssd_map = torch.tensor(list(h2ssd_map.items()), device="cpu").view(-1, 2)
+        #     swap_h2ssd_cnt = h2ssd_map.size(0)
+        #     if hasattr(self, "blocks_h2ssd_buffer"):
+        #         self.blocks_h2ssd_buffer[:swap_h2ssd_cnt] = h2ssd_map
+        #         h2ssd_map = self.blocks_h2ssd_buffer[:swap_h2ssd_cnt]
+        #     for idx, (src_tensor, dst_tensor) in enumerate(zip(self.cpu_kv_caches,
+        #                                       self.ssd_kv_caches)):
+        #         biload_blocks(src_tensor, dst_tensor, h2ssd_map)
+        #         # self._mmap[idx].flush()
+
+        # # Swap blocks between SSD and GPU.
+        # if len(ssd2d_map) != 0:
+        #     print(f"SSD swap in, {len(ssd2d_map)} blocks")
+        #     ssd2d_map = torch.tensor(list(ssd2d_map.items()), device="cpu").view(-1, 2)
+        #     swap_ssd2d_cnt = ssd2d_map.size(0)
+        #     if hasattr(self, "blocks_ssd2d_buffer"):
+        #         self.blocks_ssd2d_buffer[:swap_ssd2d_cnt] = ssd2d_map
+        #         ssd2d_map = self.blocks_ssd2d_buffer[:swap_ssd2d_cnt]
+        #     for src_tensor, dst_tensor in zip(self.ssd_kv_caches,
+        #                                       self.kv_caches):
+        #         self.attn_backend.swap_blocks(src_tensor, dst_tensor, ssd2d_map)
 
         # Host to device, cpu to gpu, swap in
         if len(h2d_map) != 0:
@@ -1851,7 +1927,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                                               dtype=torch.int64).view(-1, 2)
             swap_out_cnt = blocks_to_swap_out.size(0)
             # The buffer will be allocated only if the cache engines are initialized
-            if hasattr(self, "blocks_to_swap_in_buffer"):
+            if hasattr(self, "blocks_to_swap_out_buffer"):
                 self.blocks_to_swap_out_buffer[:swap_out_cnt] = blocks_to_swap_out
                 blocks_to_swap_out = self.blocks_to_swap_out_buffer[:swap_out_cnt]
 

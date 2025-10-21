@@ -142,6 +142,10 @@ class KVCacheConfig:
     num_blocks: int
     """The number of CPU KV cache blocks"""
     num_cpu_blocks: int
+    """The number of SSD KV cache blocks"""
+    num_ssd_blocks: int
+    """The ssd cache path"""
+    ssd_dir: str
     """layer_name -> how to initialize KV cache for that layer"""
     tensors: dict[str, KVCacheTensor]
     """

@@ -127,6 +127,10 @@ class SchedulerOutput:
     d2h_swap_map: dict[int, int]
     # CPU block ID -> GPU block ID
     h2d_swap_map: dict[int, int]
+    # CPU block ID -> SSD block ID
+    h2ssd_swap_map: dict[int, int]
+    # SSD block ID -> GPU block ID
+    ssd2d_swap_map: dict[int, int]
 
     # KV Cache Connector metadata.
     kv_connector_metadata: Optional[KVConnectorMetadata] = None

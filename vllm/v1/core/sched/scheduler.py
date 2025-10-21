@@ -202,8 +202,11 @@ class Scheduler(SchedulerInterface):
             d2h_swap_map = self.kv_cache_manager.get_d2h_swap_map()
             # and then clear swap out map for current step
             self.kv_cache_manager.clear_step_d2h_swap_map()
+            h2ssd_swap_map = self.kv_cache_manager.get_h2ssd_swap_map()
+            self.kv_cache_manager.clear_step_h2ssd_swap_map()
         else:
             d2h_swap_map = {}
+            h2ssd_swap_map = {}
 
         # First, schedule the RUNNING requests.
         req_index = 0
@@ -355,7 +358,7 @@ class Scheduler(SchedulerInterface):
                     continue
 
                 # Get already-cached tokens.
-                computed_blocks, computed_cpu_blocks, num_computed_tokens = \
+                computed_blocks, computed_cpu_blocks, computed_ssd_blocks, num_computed_tokens = \
                     self.kv_cache_manager.get_computed_blocks(
                         request)
 
@@ -399,6 +402,7 @@ class Scheduler(SchedulerInterface):
                     computed_blocks,
                     self.num_lookahead_tokens,
                     computed_cpu_blocks,
+                    computed_ssd_blocks,
                 )
                 if new_blocks is None:
                     # The request cannot be scheduled.
@@ -511,8 +515,11 @@ class Scheduler(SchedulerInterface):
             h2d_swap_map = self.kv_cache_manager.get_h2d_swap_map()
             # and then clear swap in map for next step
             self.kv_cache_manager.clear_step_h2d_swap_map()
+            ssd2d_swap_map = self.kv_cache_manager.get_ssd2d_swap_map()
+            self.kv_cache_manager.clear_step_ssd2d_swap_map()
         else:
             h2d_swap_map = {}
+            ssd2d_swap_map = {}
 
         scheduler_output = SchedulerOutput(
             scheduled_new_reqs=new_reqs_data,
@@ -532,6 +539,8 @@ class Scheduler(SchedulerInterface):
             grammar_bitmask=grammar_bitmask,
             d2h_swap_map=d2h_swap_map,
             h2d_swap_map=h2d_swap_map,
+            h2ssd_swap_map=h2ssd_swap_map,
+            ssd2d_swap_map=ssd2d_swap_map,
         )
 
         # NOTE(Kuntai): this function is designed for multiple purposes:
